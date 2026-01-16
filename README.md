@@ -1,36 +1,28 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# README
 
-## Getting Started
+Next.js chat interface connected to two models:
 
-First, run the development server:
+* **Main Agent (Gemini 3 Flash):** handles conversation and decides when to call the image tool
+* **Image Tool (Gemini 2.5 Flash Image / “Nano Banana”):** generates and modifies images when invoked
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
-```
+## Implementation choices
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+* **Images are treated as UI state, not chat context.** The image tool returns images as `data:image/png;base64,...`, but those base64 strings are not included in the message history sent back to the main agent.
+* **The main agent does not analyze images.** Gemini 3 Flash only receives tool confirmations / metadata, since sending base64 images into its context can exceed input limits and break requests.
+* **Edits target the most recent image.** For modification prompts (e.g. “make it more purple”), the system uses the last generated image tracked on the client instead of relying on the model to reference the correct image.
+* **Strict multimodal schema compliance.** Image parts use the OpenRouter/OpenAI message format with `image_url` (snake_case), not `imageUrl`.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Issues I managed to address
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+* Fixed incorrect image message formatting (`image_url` vs `imageUrl`)
+* Prevented base64 images from entering tool-result messages or conversation history (avoids request failures)
+* Hardened image extraction to handle variations in provider response shape
+* Guarded against hallucinated modification URLs by replacing them with the tracked last image
 
-## Learn More
+## Next steps / improvements
 
-To learn more about Next.js, take a look at the following resources:
+* Store images in a way that doesn’t depend on large base64 blobs in client message history
+* Track multiple generated images so edits can target a specific earlier image, not only the latest one
+* Add a lightweight “image summary” step (caption/metadata) so the main agent can reason about results without receiving the raw image data
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+**Would also likely shift to using SDK to make life easier**
