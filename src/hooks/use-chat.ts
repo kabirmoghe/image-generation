@@ -11,7 +11,7 @@ const INITIAL_STATE: ChatState = {
 };
 
 export function useChat() {
-  const [state, setState] = useLocalStorage<ChatState>('ai-image-chat-state', INITIAL_STATE);
+  const [state, setState, isStorageLoaded] = useLocalStorage<ChatState>('ai-image-chat-state', INITIAL_STATE);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -29,12 +29,12 @@ export function useChat() {
     return newConv.id;
   }, [setState]);
 
-  // Initialize conversation if none exists
+  // Initialize conversation if none exists (only after localStorage is loaded)
   useEffect(() => {
-    if (state.conversations.length === 0) {
+    if (isStorageLoaded && state.conversations.length === 0) {
       createConversation();
     }
-  }, [state.conversations.length, createConversation]);
+  }, [isStorageLoaded, state.conversations.length, createConversation]);
 
   const addMessage = useCallback(
     (conversationId: string, message: Omit<ChatMessage, 'id' | 'timestamp'>) => {
@@ -64,11 +64,14 @@ export function useChat() {
 
   const sendMessage = useCallback(
     async (content: string) => {
-      const convId = state.activeConversationId;
-      if (!convId) {
+      if (!activeConversation) {
         setError('No active conversation');
         return;
       }
+
+      const convId = activeConversation.id;
+      // Capture current messages BEFORE state update
+      const currentMessages = activeConversation.messages;
 
       console.log('\n💬 [CLIENT] Sending message:', content);
 
@@ -84,18 +87,15 @@ export function useChat() {
 
         console.log('[CLIENT] User message added to state');
 
-        // Get current conversation for API call
-        const conversation = state.conversations.find((c) => c.id === convId);
-        if (!conversation) throw new Error('Conversation not found');
+        // Build messages for API using captured messages + new user message
+        // (Don't read from state here - it's stale after addMessage)
+        const allMessages = [...currentMessages, userMessage];
 
-        // Prepare messages for API (including the new user message)
-        const allMessages = [...conversation.messages, userMessage];
-
-        // Strip images from messages to avoid token overflow
-        // Images are kept in client state for display, but not sent to API
+        // Keep URL-based images in context (they're small strings)
+        // Only strip base64 images to avoid token overflow
         const messagesForAPI = allMessages.map((msg) => ({
           ...msg,
-          images: undefined, // Remove base64 images from conversation history
+          images: msg.images?.filter((img) => !img.startsWith('data:')),
         }));
 
         // Find the most recent image URL for modifications
@@ -150,12 +150,7 @@ export function useChat() {
           }
         }
 
-        // Add final assistant response
-        console.log('[CLIENT] Adding final assistant response');
-        if (data.images && data.images.length > 0) {
-          console.log('[CLIENT] Images to display:', data.images);
-        }
-
+        // Add final assistant response with images (for UI display)
         addMessage(convId, {
           role: 'assistant',
           content: data.content,
@@ -171,7 +166,7 @@ export function useChat() {
         setIsLoading(false);
       }
     },
-    [state, addMessage]
+    [activeConversation, addMessage]
   );
 
   const clearConversation = useCallback(() => {
@@ -192,6 +187,7 @@ export function useChat() {
     conversations: state.conversations,
     activeConversation,
     isLoading,
+    isReady: isStorageLoaded,
     error,
     sendMessage,
     createConversation,

@@ -21,16 +21,16 @@ export function ChatInput({ onSend, disabled }: ChatInputProps) {
   };
 
   return (
-    <form onSubmit={handleSubmit} className="flex gap-2 p-4 border-t border-gray-200 dark:border-gray-800">
+    <form onSubmit={handleSubmit} className="flex gap-2 p-4 border-t border-border bg-background">
       <Input
         value={input}
         onChange={(e) => setInput(e.target.value)}
-        placeholder="Describe an image to generate..."
+        placeholder="Describe what you'd like to create..."
         disabled={disabled}
         className="flex-1"
       />
       <Button type="submit" disabled={disabled || !input.trim()}>
-        Send
+        Create
       </Button>
     </form>
   );

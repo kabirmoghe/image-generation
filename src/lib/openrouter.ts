@@ -1,34 +1,42 @@
 import { ChatMessage } from '@/types/chat';
 import { tools } from './tools';
-
-const OPENROUTER_API_URL = 'https://openrouter.ai/api/v1/chat/completions';
+import { getOpenRouterClient } from './openrouter-client';
 
 const SYSTEM_PROMPT = `You are an AI image generation assistant. Your role is to help users create and modify images through conversation.
 
-You have access to a 'generate_image' tool that can:
-1. Generate new images from text descriptions (call without imageUrl parameter)
-2. Modify existing images (call with imageUrl parameter and modification instructions)
+You have access to two tools:
 
-When to use the generate_image tool:
-- When users request to create, generate, make, or produce an image
-- When users want to modify, edit, change, or adjust a previously generated image
-- When users describe a visual scene they want to see
+1. **generate_image** - Creates or modifies images
+   - For new images: Call with 'prompt' parameter describing the image
+   - For modifications: Call with 'prompt' AND 'imageUrl' (URL from a previous generation)
+   - Returns an image URL in the tool result - you will NOT automatically see the image
 
-How to use the tool:
-- For new images: Call with detailed 'prompt' parameter describing the image
-- For modifications: Call with 'prompt' (modification instructions) AND 'imageUrl' (from previous generation)
+2. **view_image** - Lets you see an image's contents
+   - Call with 'imageUrl' to visually inspect an image
+   - Use this when you need to describe an image, verify a generation, or decide how to modify it
+   - After calling this, you will be able to see the image and describe what's in it
 
-After the tool executes:
-- You WILL receive the generated image in the tool result and can see it
-- Describe what you see in the generated image to confirm it matches the user's request
-- When users ask for modifications, you can see the previous image and understand what needs to change
+**Typical workflow:**
+1. User asks for an image → call generate_image → receive URL in result
+2. To accurately describe/verify the result → call view_image with that URL → describe what you see
+3. User asks for modifications → call generate_image with the imageUrl parameter
+4. If you need to see the modification → call view_image again
 
-Be conversational and helpful:
-- Ask clarifying questions if the user's request is vague
-- Provide context about what you're generating
-- After generating, describe what you actually see in the image
-- Reference specific details from the image when suggesting modifications
-- Offer suggestions for improvements based on what you can see`;
+**When to use view_image:**
+- After generating, when you want to verify and describe the result to the user
+- Before modifying, if you need to understand the current image
+- When the user asks "what does it look like?" or similar questions
+- For iterative refinement where you need to see intermediate results
+
+**When NOT to use view_image:**
+- If you just generated an image and the user seems satisfied
+- If you're just passing the URL to another generate_image call without needing to see it
+- Avoid calling it repeatedly for the same image
+
+**Important:**
+- Image URLs from generate_image results are the source of truth - use these for modifications
+- Be conversational and helpful, do not generate images until the user has clearly asked for one
+- Ask clarifying questions if the user's request is vague`;
 
 export interface OpenRouterMessage {
   role: 'user' | 'assistant' | 'tool' | 'system';
@@ -62,8 +70,8 @@ export async function sendChatRequest(
 ): Promise<OpenRouterResponse> {
   const model = mainAgentModel || process.env.MAIN_AGENT_MODEL || 'google/gemini-3-flash-preview';
 
-  // Convert internal message format to OpenRouter format
-  const openRouterMessages: OpenRouterMessage[] = messages.map((msg) => {
+  // Convert internal message format to SDK format (camelCase)
+  const openRouterMessages: any[] = messages.map((msg) => {
     // If message has images, format as multimodal content
     if (msg.images && msg.images.length > 0) {
       const contentParts: any[] = [];
@@ -80,7 +88,7 @@ export async function sendChatRequest(
       msg.images.forEach((imageUrl) => {
         const imagePart = {
           type: 'image_url' as const,
-          image_url: {  // Correct OpenAI/OpenRouter schema uses snake_case!
+          imageUrl: {  // SDK uses camelCase
             url: imageUrl, // This can be a URL or base64 data URI
           },
         };
@@ -88,7 +96,7 @@ export async function sendChatRequest(
 
         console.log('  📸 Image part structure:', {
           type: imagePart.type,
-          hasImageUrl: !!imagePart.image_url,
+          hasImageUrl: !!imagePart.imageUrl,
           urlType: imageUrl.startsWith('data:') ? 'base64' : 'url',
           urlLength: imageUrl.length,
         });
@@ -97,8 +105,9 @@ export async function sendChatRequest(
       return {
         role: msg.role,
         content: contentParts,
-        ...(msg.tool_calls && { tool_calls: msg.tool_calls }),
-        ...(msg.tool_call_id && { tool_call_id: msg.tool_call_id }),
+        // SDK uses camelCase for tool-related fields
+        ...(msg.tool_calls && { toolCalls: msg.tool_calls }),
+        ...(msg.tool_call_id && { toolCallId: msg.tool_call_id }),
         ...(msg.name && { name: msg.name }),
       };
     }
@@ -107,8 +116,9 @@ export async function sendChatRequest(
     return {
       role: msg.role,
       content: msg.content,
-      ...(msg.tool_calls && { tool_calls: msg.tool_calls }),
-      ...(msg.tool_call_id && { tool_call_id: msg.tool_call_id }),
+      // SDK uses camelCase for tool-related fields
+      ...(msg.tool_calls && { toolCalls: msg.tool_calls }),
+      ...(msg.tool_call_id && { toolCallId: msg.tool_call_id }),
       ...(msg.name && { name: msg.name }),
     };
   });
@@ -136,11 +146,11 @@ export async function sendChatRequest(
 
     if (Array.isArray(msg.content)) {
       console.log(`    Content: [multimodal array with ${msg.content.length} parts]`);
-      msg.content.forEach((part, partIdx) => {
+      msg.content.forEach((part: any, partIdx: number) => {
         if (part.type === 'text') {
           console.log(`      Part ${partIdx}: type=text, text="${part.text?.substring(0, 50)}..."`);
         } else if (part.type === 'image_url') {
-          console.log(`      Part ${partIdx}: type=image_url, url=${part.image_url?.url?.substring(0, 30)}... (${part.image_url?.url?.length} chars)`);
+          console.log(`      Part ${partIdx}: type=image_url, url=${part.imageUrl?.url?.substring(0, 30)}... (${part.imageUrl?.url?.length} chars)`);
         }
       });
     } else {
@@ -150,96 +160,53 @@ export async function sendChatRequest(
       console.log(`    Content: "${contentPreview}"`);
     }
 
-    if (msg.tool_calls) {
-      console.log(`    Tool calls: ${msg.tool_calls.length}`);
-      msg.tool_calls.forEach((tc, tcIdx) => {
+    if (msg.toolCalls) {
+      console.log(`    Tool calls: ${msg.toolCalls.length}`);
+      msg.toolCalls.forEach((tc: any, tcIdx: number) => {
         console.log(`      [${tcIdx}] ${tc.function?.name}(${tc.function?.arguments?.substring(0, 40)}...)`);
       });
     }
-    if (msg.tool_call_id) console.log(`    Tool call ID: ${msg.tool_call_id}`);
+    if (msg.toolCallId) console.log(`    Tool call ID: ${msg.toolCallId}`);
     if (msg.name) console.log(`    Name: ${msg.name}`);
   });
   console.log('');
 
-  // Build the request body
-  const requestBody = {
+  console.log('\n📤 Sending request to OpenRouter via SDK...');
+
+  const client = getOpenRouterClient(apiKey);
+  const responseData = await client.chat.send({
     model: model,
-    messages: openRouterMessages,
-    tools: tools,
-    tool_choice: 'auto',
-  };
-
-  console.log('🔍 DEBUG: Request body structure:');
-  console.log('  Model:', requestBody.model);
-  console.log('  Messages count:', requestBody.messages.length);
-  console.log('  Tools count:', requestBody.tools.length);
-
-  // Log the EXACT JSON being sent (truncated)
-  const requestBodyStr = JSON.stringify(requestBody);
-  console.log('  Total request size:', requestBodyStr.length, 'chars');
-  console.log('  First 500 chars of request:', requestBodyStr.substring(0, 500));
-  console.log('  Last 500 chars of request:', requestBodyStr.substring(requestBodyStr.length - 500));
-
-  // Find and log the exact image part structure
-  const multimodalMessage = requestBody.messages.find((m: any) => Array.isArray(m.content));
-  if (multimodalMessage) {
-    console.log('\n  🔬 EXACT IMAGE PART JSON:');
-    const imagePart = multimodalMessage.content.find((p: any) => p.type === 'image_url');
-    if (imagePart) {
-      const imagePartCopy = { ...imagePart, image_url: { url: imagePart.image_url?.url?.substring(0, 60) + '...' }};
-      console.log('  ', JSON.stringify(imagePartCopy, null, 2));
-    }
-  }
-
-  console.log('\n📤 Sending request to OpenRouter...');
-
-  const response = await fetch(OPENROUTER_API_URL, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'Authorization': `Bearer ${apiKey}`,
-      'HTTP-Referer': process.env.NEXT_PUBLIC_SITE_URL || 'http://localhost:3000',
-      'X-Title': process.env.NEXT_PUBLIC_APP_NAME || 'AI Image Generator',
-    },
-    body: requestBodyStr,
+    messages: openRouterMessages as any,
+    tools: tools as any,
+    toolChoice: 'auto',
   });
 
-  console.log('📥 Response received:');
-  console.log('  Status:', response.status);
-  console.log('  Status text:', response.statusText);
-  console.log('  Headers:', Object.fromEntries(response.headers.entries()));
-
-  if (!response.ok) {
-    const error = await response.text();
-    console.error('\n❌ OpenRouter API Error Details:');
-    console.error('  Status:', response.status);
-    console.error('  Response body:', error);
-
-    // Try to parse error for more details
-    try {
-      const errorObj = JSON.parse(error);
-      console.error('  Parsed error:', JSON.stringify(errorObj, null, 2));
-      if (errorObj.error?.metadata) {
-        console.error('  Provider metadata:', errorObj.error.metadata);
-      }
-    } catch (e) {
-      console.error('  Could not parse error as JSON');
-    }
-
-    throw new Error(`OpenRouter API error: ${response.status} - ${error}`);
-  }
-
-  const responseData = await response.json();
-
   console.log('📡 OpenRouter Response:');
-  console.log('  Finish reason:', responseData.choices[0]?.finish_reason);
-  console.log('  Has tool calls:', !!responseData.choices[0]?.message?.tool_calls);
-  console.log('  Content length:', responseData.choices[0]?.message?.content?.length || 0);
+  console.log('  Finish reason:', responseData.choices[0]?.finishReason);
+  console.log('  Has tool calls:', !!responseData.choices[0]?.message?.toolCalls);
+  const content = responseData.choices[0]?.message?.content;
+  console.log('  Content length:', typeof content === 'string' ? content.length : 0);
   if (responseData.usage) {
     console.log('  Token usage:', responseData.usage);
   }
 
-  return responseData;
+  // Convert SDK camelCase response to our snake_case interface
+  return {
+    id: responseData.id,
+    choices: responseData.choices.map(choice => ({
+      message: {
+        role: 'assistant' as const,
+        content: typeof choice.message?.content === 'string' ? choice.message.content : '',
+        tool_calls: choice.message?.toolCalls,
+      },
+      finish_reason: choice.finishReason || '',
+    })),
+    usage: responseData.usage ? {
+      prompt_tokens: responseData.usage.promptTokens || 0,
+      completion_tokens: responseData.usage.completionTokens || 0,
+      total_tokens: responseData.usage.totalTokens || 0,
+    } : undefined,
+  };
 }
 
 export function extractImagesFromContent(content: string): string[] {

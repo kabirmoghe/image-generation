@@ -15,6 +15,8 @@ export interface ToolExecutionResult {
   success: boolean;
   data?: any;
   error?: string;
+  // Special flag for view_image tool - tells API route to inject image as multimodal content
+  _viewImageUrl?: string;
 }
 
 export interface ImageGenerationParams {
